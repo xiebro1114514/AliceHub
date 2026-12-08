@@ -1,0 +1,211 @@
+name: Linux ARM64 (aarch64 / TrimUI) build
+
+# 在 GitHub 的 arm64 原生 runner 里，用 Debian bullseye(glibc 2.31) 容器编译，
+# 产出 AliceHub-linux-aarch64.tar.gz（含 Hub + xsystem4 + xsystem35 + system3）。
+# 与上游唯一的实质差别：额外装了 libdrm-dev/libgbm-dev/libasound2-dev/libudev-dev，
+# 让 SDL2 真正编进 KMSDRM + ALSA 后端（上游 Linux 包只走 X11/Wayland，掌机用不了）。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/linux-arm64.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  linux-arm64:
+    name: Linux aarch64 tar.gz (glibc 2.31, KMSDRM)
+    runs-on: ubuntu-24.04-arm
+    container: debian:bullseye
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Show target arch
+        run: |
+          uname -m
+          cat /etc/debian_version
+
+      - name: Install build dependencies
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git curl file zstd bison flex pkg-config \
+            gcc g++ make cmake ninja-build \
+            python3 python3-pil python3-pip \
+            zlib1g-dev libffi-dev liblzma-dev libbz2-dev libzstd-dev \
+            libarchive-dev libpng-dev libjpeg-dev libturbojpeg0-dev libwebp-dev \
+            libfreetype-dev libsndfile1-dev libgles-dev \
+            libdrm-dev libgbm-dev libasound2-dev libudev-dev libsdl2-dev
+
+      - name: Newer CMake + Ninja via pip
+        run: |
+          set -eux
+          python3 -m pip install --no-cache-dir --upgrade pip setuptools wheel
+          # 锁在 3.x: CMake 4 取消了 <3.5 兼容, 部分 FetchContent 依赖会配置失败
+          python3 -m pip install --no-cache-dir "cmake>=3.28,<4" ninja
+          SCRIPTS="$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+          echo "$SCRIPTS" >> "$GITHUB_PATH"
+          "$SCRIPTS/cmake" --version
+          "$SCRIPTS/ninja" --version
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache FetchContent tarballs
+        uses: actions/cache@v4
+        with:
+          path: build-linux/_deps/*-subbuild/*-populate-prefix/src/*.tar.*
+          key: linux-arm64-fetchcontent-v1-${{ hashFiles('cmake/linux/CMakeLists.txt', 'cmake/system3/CMakeLists.txt', 'xsystem4/CMakeLists.txt') }}
+
+      - name: Configure and build
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}" || true
+          APP_VER="$(git rev-parse --short=7 HEAD)"
+          echo "APP_VER=${APP_VER}"
+          cmake -G Ninja -S cmake/linux -B build-linux \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DALICEHUB_APP_VERSION="${APP_VER}"
+          cmake --build build-linux --parallel "$(nproc)"
+
+      - name: Report SDL2 video backends
+        run: |
+          set -euo pipefail
+          SDL_SO=build-linux/AppDir/usr/lib/libSDL2-2.0.so.0
+          test -f "$SDL_SO"
+          file "$SDL_SO"
+          echo "--- NEEDED ---"
+          readelf -d "$SDL_SO" | grep NEEDED || true
+          echo "--- 编译进去的 video drivers ---"
+          strings "$SDL_SO" | grep -Ex 'x11|wayland|kmsdrm|offscreen|dummy|opengl|opengles2|software' | sort -u
+
+      - name: Headless smoke test
+        run: |
+          set -euo pipefail
+          export SDL_VIDEODRIVER=dummy
+          export SDL_AUDIODRIVER=dummy
+          SMOKE_DATA="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_DATA"' EXIT
+          export ALICEHUB_DATA_DIR="$SMOKE_DATA"
+          for bin in AliceHub xsystem4 xsystem35 system3; do
+            BIN="build-linux/AppDir/usr/bin/${bin}"
+            test -x "$BIN"
+            file "$BIN"
+            if ldd "$BIN" 2>&1 | grep -q "not found"; then
+              echo "::error::Missing shared library for ${BIN}"
+              ldd "$BIN" || true
+              exit 1
+            fi
+          done
+          echo "smoke test OK"
+
+      - name: Build GL/display probe (best effort)
+        continue-on-error: true
+        run: |
+          set -x
+          cat > /tmp/glprobe.c <<'PROBE_EOF'
+          #include <stdio.h>
+          #include <SDL.h>
+          #include <SDL_opengles2.h>
+          int main(void) {
+              SDL_version v; SDL_GetVersion(&v);
+              printf("SDL           = %d.%d.%d\n", v.major, v.minor, v.patch);
+              int n = SDL_GetNumVideoDrivers();
+              printf("video drivers = %d\n", n);
+              for (int i = 0; i < n; i++) printf("  [%d] %s\n", i, SDL_GetVideoDriver(i));
+              int na = SDL_GetNumAudioDrivers();
+              printf("audio drivers = %d\n", na);
+              for (int i = 0; i < na; i++) printf("  [%d] %s\n", i, SDL_GetAudioDriver(i));
+              if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
+                  printf("SDL_Init FAIL: %s\n", SDL_GetError());
+                  return 1;
+              }
+              printf("current video = %s\n", SDL_GetCurrentVideoDriver());
+              SDL_Window *w = SDL_CreateWindow("glprobe", SDL_WINDOWPOS_CENTERED,
+                  SDL_WINDOWPOS_CENTERED, 1024, 768, SDL_WINDOW_OPENGL);
+              if (!w) { printf("CreateWindow FAIL: %s\n", SDL_GetError()); return 2; }
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+              SDL_GLContext c = SDL_GL_CreateContext(w);
+              if (!c) { printf("GLES3 context FAIL: %s\n", SDL_GetError()); return 3; }
+              printf("GL_VERSION    = %s\n", (const char *)glGetString(GL_VERSION));
+              printf("GL_RENDERER   = %s\n", (const char *)glGetString(GL_RENDERER));
+              printf("GL_VENDOR     = %s\n", (const char *)glGetString(GL_VENDOR));
+              SDL_GL_DeleteContext(c);
+              SDL_DestroyWindow(w);
+              SDL_Quit();
+              printf("PROBE OK\n");
+              return 0;
+          }
+          PROBE_EOF
+          SDL_INC=build-linux/_deps/alicehub_sdl2-src/include
+          SDL_LIB=build-linux/AppDir/usr/lib/libSDL2-2.0.so.0
+          test -d "$SDL_INC"
+          test -f "$SDL_LIB"
+          gcc -O2 -o build-linux/AppDir/usr/bin/glprobe /tmp/glprobe.c \
+              -I"$SDL_INC" "$SDL_LIB" -lGLESv2 -lEGL -lm \
+              -Wl,-rpath,'$ORIGIN/../lib'
+          file build-linux/AppDir/usr/bin/glprobe
+
+      - name: Verify glibc version floor
+        run: |
+          set -euo pipefail
+          MAX=0
+          for f in build-linux/AppDir/usr/bin/* build-linux/AppDir/usr/lib/*.so*; do
+            [ -f "$f" ] || continue
+            V="$(objdump -T "$f" 2>/dev/null | grep -o 'GLIBC_2\.[0-9]*' | sed 's/.*GLIBC_2\.//' | sort -n | tail -1 || true)"
+            [ -n "${V:-}" ] || continue
+            printf '  %-28s GLIBC_2.%s\n' "$(basename "$f")" "$V"
+            if [ "$V" -gt "$MAX" ]; then MAX="$V"; fi
+          done
+          echo "==> max required GLIBC_2.${MAX}"
+          if [ "${MAX}" -gt 33 ]; then
+            echo "::error::glibc 底线 2.${MAX} 太新，掌机跑不了"
+            exit 1
+          fi
+
+      - name: Bundle KMS/DRM fallback libs
+        run: |
+          set -euo pipefail
+          DEST=build-linux/AppDir/kms-libs
+          mkdir -p "$DEST"
+          for lib in libgbm.so.1 libdrm.so.2; do
+            SRC="$(ldconfig -p | awk -v L="$lib" '$1==L {print $NF; exit}')"
+            if [ -n "${SRC:-}" ] && [ -f "$SRC" ]; then
+              cp -L "$SRC" "$DEST/"
+              echo "bundled $SRC"
+            else
+              echo "WARN: $lib not found, skipped"
+            fi
+          done
+          ls -l "$DEST" || true
+
+      - name: Package tar.gz
+        run: |
+          set -euo pipefail
+          rm -rf out
+          mkdir -p out/AliceHub-arm64
+          cp -a build-linux/AppDir/. out/AliceHub-arm64/
+          tar -C out -czf AliceHub-linux-aarch64.tar.gz AliceHub-arm64
+          ls -l AliceHub-linux-aarch64.tar.gz
+          du -sh out/AliceHub-arm64
+          echo "--- 顶层内容 ---"
+          ls -l out/AliceHub-arm64
+          echo "--- 可执行文件 ---"
+          ls -l out/AliceHub-arm64/usr/bin
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AliceHub-linux-aarch64
+          path: AliceHub-linux-aarch64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
