@@ -1,9 +1,17 @@
 name: Linux ARM64 (aarch64 / TrimUI) build
 
-# 在 GitHub 的 arm64 原生 runner 里，用 Debian bullseye(glibc 2.31) 容器编译，
+# 在 GitHub arm64 原生 runner 里，用 Ubuntu 20.04(glibc 2.31) 编译，
 # 产出 AliceHub-linux-aarch64.tar.gz（含 Hub + xsystem4 + xsystem35 + system3）。
-# 与上游唯一的实质差别：额外装了 libdrm-dev/libgbm-dev/libasound2-dev/libudev-dev，
-# 让 SDL2 真正编进 KMSDRM + ALSA 后端（上游 Linux 包只走 X11/Wayland，掌机用不了）。
+#
+# v4 说明：
+#   * 基底 ubuntu:20.04 —— glibc 2.31，和 debian bullseye 同版本但源仍在线
+#     （bullseye 已 2026-08-31 EOL，apt 直接退出码 100）；
+#     arm64 的源在 ports.ubuntu.com/ubuntu-ports，官方镜像已配好，已实测全部包可达。
+#   * 包名做兼容探测（libgles-dev/libgles2-mesa-dev 等）。
+#   * 不装 libsdl2-dev：cmake/FindSDL2.cmake 用 NO_DEFAULT_PATH 且优先 FetchContent。
+#   * 关键信息用 ::warning:: / ::error:: 输出成 annotation（公开可读）。
+#   * 额外装 libdrm-dev/libgbm-dev/libasound2-dev/libudev-dev，
+#     让 SDL2 真正编进 KMSDRM + ALSA 后端（上游只走 X11/Wayland，掌机用不了）。
 
 on:
   workflow_dispatch:
@@ -19,7 +27,7 @@ jobs:
   linux-arm64:
     name: Linux aarch64 tar.gz (glibc 2.31, KMSDRM)
     runs-on: ubuntu-24.04-arm
-    container: debian:bullseye
+    container: ubuntu:20.04
     timeout-minutes: 150
     defaults:
       run:
@@ -27,22 +35,73 @@ jobs:
     steps:
       - name: Show target arch
         run: |
+          set -x
           uname -m
-          cat /etc/debian_version
+          head -3 /etc/os-release
+          df -h / | tail -1
+          echo "--- apt 源 ---"
+          cat /etc/apt/sources.list 2>/dev/null || true
+          ls /etc/apt/sources.list.d/ 2>&1 || true
+          SRC="$( (cat /etc/apt/sources.list; cat /etc/apt/sources.list.d/*) 2>/dev/null | grep -E '^deb ' | awk '{print $2}' | sort -u | tr '\n' ' ' )"
+          echo "::warning::arch=$(uname -m) free=$(df -h / | awk 'NR==2{print $4}') os=$(. /etc/os-release; echo $VERSION_ID) repos=${SRC}"
 
       - name: Install build dependencies
         run: |
-          set -eux
+          set -uo pipefail
           export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates git curl file zstd bison flex pkg-config \
-            gcc g++ make cmake ninja-build \
-            python3 python3-pil python3-pip \
-            zlib1g-dev libffi-dev liblzma-dev libbz2-dev libzstd-dev \
-            libarchive-dev libpng-dev libjpeg-dev libturbojpeg0-dev libwebp-dev \
-            libfreetype-dev libsndfile1-dev libgles-dev \
-            libdrm-dev libgbm-dev libasound2-dev libudev-dev libsdl2-dev
+          APT_OPTS=(-o Acquire::Retries=3 -o Acquire::Check-Valid-Until=false)
+
+          # universe 里有 zstd / ninja-build / python3-pip / libturbojpeg0-dev，
+          # 官方镜像默认已启用；万一没有就补上。
+          if ! grep -qs universe /etc/apt/sources.list /etc/apt/sources.list.d/*; then
+            sed -i -E 's|^(deb[[:space:]]+[^[:space:]]+[[:space:]]+focal[a-z-]*)[[:space:]].*|\1 main restricted universe multiverse|' /etc/apt/sources.list || true
+          fi
+
+          # 包名兼容探测（不同发行版命名不同）
+          pick() {
+            for c in "$@"; do
+              [ -z "$c" ] && continue
+              if apt-cache show "$c" >/dev/null 2>&1; then echo "$c"; return 0; fi
+            done
+            echo "::error::以下包名都不可用: $*" >&2
+            return 1
+          }
+
+          LOG=/tmp/apt.log
+          : > "$LOG"
+
+          apt-get "${APT_OPTS[@]}" update >>"$LOG" 2>&1
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::apt-get update 失败 rc=$RC"
+            tail -40 "$LOG" | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          fi
+
+          PKGS=(
+            ca-certificates git curl file zstd bison flex pkg-config
+            gcc g++ make cmake ninja-build
+            python3 python3-pil python3-pip
+            zlib1g-dev libffi-dev liblzma-dev libbz2-dev libzstd-dev
+            libarchive-dev libpng-dev libjpeg-dev libturbojpeg0-dev libwebp-dev
+            libsndfile1-dev
+            libdrm-dev libgbm-dev libasound2-dev libudev-dev
+          )
+          PKGS+=("$(pick libgles-dev libgles2-mesa-dev)")
+          PKGS+=("$(pick libegl-dev libegl1-mesa-dev)")
+          PKGS+=("$(pick libfreetype-dev libfreetype6-dev)")
+
+          echo "::warning::pkg count=${#PKGS[@]} gles=$(printf '%s\n' "${PKGS[@]}" | grep -E '^libgles') egl=$(printf '%s\n' "${PKGS[@]}" | grep -E '^libegl') freetype=$(printf '%s\n' "${PKGS[@]}" | grep -E 'freetype')"
+
+          apt-get "${APT_OPTS[@]}" install -y --no-install-recommends "${PKGS[@]}" >>"$LOG" 2>&1
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::apt-get install 失败 rc=$RC"
+            tail -60 "$LOG" | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          fi
+          echo "apt OK"
+          tail -3 "$LOG"
 
       - name: Newer CMake + Ninja via pip
         run: |
@@ -84,7 +143,8 @@ jobs:
           echo "--- NEEDED ---"
           readelf -d "$SDL_SO" | grep NEEDED || true
           echo "--- 编译进去的 video drivers ---"
-          strings "$SDL_SO" | grep -Ex 'x11|wayland|kmsdrm|offscreen|dummy|opengl|opengles2|software' | sort -u
+          strings "$SDL_SO" | grep -Ex 'x11|wayland|kmsdrm|offscreen|dummy' | sort -u
+          echo "::warning::SDL video-drivers: $(strings "$SDL_SO" | grep -Ex 'x11|wayland|kmsdrm|offscreen|dummy' | sort -u | tr '\n' ' ')"
 
       - name: Headless smoke test
         run: |
@@ -167,6 +227,7 @@ jobs:
             if [ "$V" -gt "$MAX" ]; then MAX="$V"; fi
           done
           echo "==> max required GLIBC_2.${MAX}"
+          echo "::warning::glibc floor GLIBC_2.${MAX}"
           if [ "${MAX}" -gt 33 ]; then
             echo "::error::glibc 底线 2.${MAX} 太新，掌机跑不了"
             exit 1
@@ -197,8 +258,7 @@ jobs:
           tar -C out -czf AliceHub-linux-aarch64.tar.gz AliceHub-arm64
           ls -l AliceHub-linux-aarch64.tar.gz
           du -sh out/AliceHub-arm64
-          echo "--- 顶层内容 ---"
-          ls -l out/AliceHub-arm64
+          echo "::warning::artifact size $(du -sh AliceHub-linux-aarch64.tar.gz | awk '{print $1}')"
           echo "--- 可执行文件 ---"
           ls -l out/AliceHub-arm64/usr/bin
 
