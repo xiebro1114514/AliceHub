@@ -98,7 +98,22 @@ jobs:
           PKGS+=("$(pick libegl-dev libegl1-mesa-dev)")
           PKGS+=("$(pick libfreetype-dev libfreetype6-dev)")
 
-          echo "::warning::pkg count=${#PKGS[@]} gles=$(printf '%s\n' "${PKGS[@]}" | grep -E '^libgles') egl=$(printf '%s\n' "${PKGS[@]}" | grep -E '^libegl') freetype=$(printf '%s\n' "${PKGS[@]}" | grep -E 'freetype')"
+          # SDL2 2.32 在 Linux 上默认编译 X11/Wayland/Pulse 后端: 这些是 dlopen 方式,
+          # 运行时不需要, 但***编译期缺头文件会 message_error 硬失败*** (Xext.h 就是这条)。
+          # 逐个探测, 不存在的包(如 focal 没有 libdecor / pipewire-dev)自动跳过。
+          for p in libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxinerama-dev \
+                   libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev \
+                   libxtst-dev libxrender-dev libxcomposite-dev libxdamage-dev \
+                   libwayland-dev wayland-protocols libdecor-0-dev \
+                   libpulse-dev libpipewire-0.3-dev libusb-1.0-0-dev; do
+            if apt-cache show "$p" >/dev/null 2>&1; then
+              PKGS+=("$p")
+            else
+              echo "skip (仓库里没有): $p"
+            fi
+          done
+
+          echo "::warning::pkg count=${#PKGS[@]} x11=$(printf '%s\n' "${PKGS[@]}" | grep -c '^libx') wayland=$(printf '%s\n' "${PKGS[@]}" | grep -c 'wayland') gles=$(printf '%s\n' "${PKGS[@]}" | grep -E '^libgles')"
 
           apt-get "${APT_OPTS[@]}" install -y --no-install-recommends "${PKGS[@]}" >>"$LOG" 2>&1
           RC=$?
@@ -211,6 +226,9 @@ jobs:
               -DCMAKE_MAKE_PROGRAM="${NINJA_BIN}" \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DSDL_WAYLAND=OFF \
+              -DSDL_WAYLAND_LIBDECOR=OFF \
+              -DSDL_PIPEWIRE=OFF \
               -DALICEHUB_APP_VERSION="${APP_VER}" 2>&1 | tee -a "$LOG"
             local rc=${PIPESTATUS[0]}
             if [ "$rc" -ne 0 ]; then
