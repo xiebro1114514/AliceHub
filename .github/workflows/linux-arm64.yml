@@ -34,20 +34,27 @@ jobs:
         shell: bash
     steps:
       - name: Show target arch
+        # 纯诊断步骤: 先把 GitHub 默认的 -e / pipefail 关掉, 绝不能让它把流程弄挂
         run: |
+          set +e +o pipefail
           set -x
-          uname -m
-          head -3 /etc/os-release
-          df -h / | tail -1
+          uname -m || true
+          head -3 /etc/os-release || true
+          df -h / | tail -1 || true
           echo "--- apt 源 ---"
           cat /etc/apt/sources.list 2>/dev/null || true
-          ls /etc/apt/sources.list.d/ 2>&1 || true
-          SRC="$( (cat /etc/apt/sources.list; cat /etc/apt/sources.list.d/*) 2>/dev/null | grep -E '^deb ' | awk '{print $2}' | sort -u | tr '\n' ' ' )"
-          echo "::warning::arch=$(uname -m) free=$(df -h / | awk 'NR==2{print $4}') os=$(. /etc/os-release; echo $VERSION_ID) repos=${SRC}"
+          ls -l /etc/apt/sources.list.d/ 2>/dev/null || true
+          cat /etc/apt/sources.list.d/* 2>/dev/null || true
+          SRC="$( { cat /etc/apt/sources.list 2>/dev/null; cat /etc/apt/sources.list.d/* 2>/dev/null; } | grep -E '^deb ' | awk '{print $2}' | sort -u | tr '\n' ' ' )" || true
+          OSV="$( (grep -E '^VERSION_ID=' /etc/os-release 2>/dev/null || true) | cut -d= -f2 | tr -d '\"' )" || true
+          FREE="$(df -h / 2>/dev/null | awk 'NR==2{print $4}')" || true
+          echo "::warning::arch=$(uname -m 2>/dev/null) free=${FREE} os=${OSV} repos=${SRC}"
 
       - name: Install build dependencies
         run: |
-          set -uo pipefail
+          # GitHub 的 bash 默认带 -e -o pipefail, 这里要自己判断返回码, 必须关掉 -e
+          set +e
+          set -u -o pipefail
           export DEBIAN_FRONTEND=noninteractive
           APT_OPTS=(-o Acquire::Retries=3 -o Acquire::Check-Valid-Until=false)
 
@@ -136,15 +143,20 @@ jobs:
 
       - name: Report SDL2 video backends
         run: |
-          set -euo pipefail
+          set +e
+          set -o pipefail
           SDL_SO=build-linux/AppDir/usr/lib/libSDL2-2.0.so.0
-          test -f "$SDL_SO"
-          file "$SDL_SO"
+          if [ ! -f "$SDL_SO" ]; then
+            echo "::error::找不到 $SDL_SO"
+            exit 1
+          fi
+          file "$SDL_SO" || true
           echo "--- NEEDED ---"
           readelf -d "$SDL_SO" | grep NEEDED || true
+          VD="$(strings "$SDL_SO" | grep -Ex 'x11|wayland|kmsdrm|offscreen|dummy' | sort -u | tr '\n' ' ')" || true
           echo "--- 编译进去的 video drivers ---"
-          strings "$SDL_SO" | grep -Ex 'x11|wayland|kmsdrm|offscreen|dummy' | sort -u
-          echo "::warning::SDL video-drivers: $(strings "$SDL_SO" | grep -Ex 'x11|wayland|kmsdrm|offscreen|dummy' | sort -u | tr '\n' ' ')"
+          echo "${VD}"
+          echo "::warning::SDL video-drivers: ${VD}"
 
       - name: Headless smoke test
         run: |
@@ -239,7 +251,7 @@ jobs:
           DEST=build-linux/AppDir/kms-libs
           mkdir -p "$DEST"
           for lib in libgbm.so.1 libdrm.so.2; do
-            SRC="$(ldconfig -p | awk -v L="$lib" '$1==L {print $NF; exit}')"
+            SRC="$(ldconfig -p 2>/dev/null | awk -v L="$lib" '$1==L {print $NF; exit}')" || true
             if [ -n "${SRC:-}" ] && [ -f "$SRC" ]; then
               cp -L "$SRC" "$DEST/"
               echo "bundled $SRC"
