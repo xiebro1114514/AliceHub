@@ -191,6 +191,14 @@ jobs:
           ls -l /tmp/aw_out | head -6
           echo "artwork preflight OK"
 
+          # TRIMUI Brick 面板是 1024x768, 而 Hub 按 1280x720 建窗口 -> 右侧被裁切。
+          # 直接把窗口尺寸改成 1024x768; 界面逻辑分辨率仍是 1280x720,
+          # 由 SDL_RenderSetLogicalSize 自动等比缩放(上下黑边), 不再裁切。
+          P=cmake/switch/picker_renderer.h
+          sed -i 's/PICKER_WIDTH, PICKER_HEIGHT, SDL_WINDOW_RESIZABLE/1024, 768, SDL_WINDOW_RESIZABLE/' "$P"
+          sed -n '660,670p' "$P"
+          grep -q '1024, 768, SDL_WINDOW_RESIZABLE' "$P" || { echo "::error::窗口尺寸补丁未生效"; exit 1; }
+
       - name: Cache FetchContent tarballs
         uses: actions/cache@v4
         with:
@@ -350,11 +358,22 @@ jobs:
               int na = SDL_GetNumAudioDrivers();
               printf("audio drivers = %d\n", na);
               for (int i = 0; i < na; i++) printf("  [%d] %s\n", i, SDL_GetAudioDriver(i));
-              if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
+              if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
                   printf("SDL_Init FAIL: %s\n", SDL_GetError());
                   return 1;
               }
               printf("current video = %s\n", SDL_GetCurrentVideoDriver());
+              printf("joysticks     = %d\n", SDL_NumJoysticks());
+              for (int i = 0; i < SDL_NumJoysticks(); i++) {
+                  SDL_JoystickGUID g = SDL_JoystickGetDeviceGUID(i);
+                  char gs[64];
+                  SDL_JoystickGetGUIDString(g, gs, sizeof(gs));
+                  printf("  [%d] name=%s guid=%s isGC=%d\n", i,
+                         SDL_JoystickNameForIndex(i), gs, SDL_IsGameController(i));
+                  SDL_GameController *gc = SDL_GameControllerOpen(i);
+                  if (gc) { printf("      GameControllerOpen OK\n"); SDL_GameControllerClose(gc); }
+                  else { printf("      GameControllerOpen FAIL: %s\n", SDL_GetError()); }
+              }
               SDL_Window *w = SDL_CreateWindow("glprobe", SDL_WINDOWPOS_CENTERED,
                   SDL_WINDOWPOS_CENTERED, 1024, 768, SDL_WINDOW_OPENGL);
               if (!w) { printf("CreateWindow FAIL: %s\n", SDL_GetError()); return 2; }
