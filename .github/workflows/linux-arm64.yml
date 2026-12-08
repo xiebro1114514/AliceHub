@@ -150,6 +150,47 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Patch artwork script for Python 3.8 + preflight
+        run: |
+          # Ubuntu 20.04 是 Python 3.8, 而 cmake/switch/generate_artwork.py 用了
+          # Python 3.9 的 str.removeprefix() -> 会抛 AttributeError, 导致
+          # cmake 报 "Could not package Switch artwork (Python Pillow is required)".
+          # 全仓库非测试脚本里只有这一处 3.9+ 语法, 就地做等价替换。
+          set +e
+          set -uo pipefail
+          F=cmake/switch/generate_artwork.py
+          echo "python: $(python3 -V 2>&1)"
+          python3 - "$F" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text(encoding="utf-8")
+          s2 = s.replace('.removeprefix("ic_game_")', '[len("ic_game_"):]')
+          if s2 != s:
+              p.write_text(s2, encoding="utf-8")
+              print("patched: removeprefix -> slicing")
+          else:
+              print("no patch needed (already compatible)")
+          PY
+          # 补丁必须真的生效, 否则宁可在这里失败(带明确信息), 也不要拖到 configure 里
+          if grep -q 'removeprefix' "$F"; then
+            echo "::error::补丁未生效: $F 仍包含 removeprefix"
+            exit 1
+          fi
+          grep -n 'ic_game_' "$F" | head -3
+
+          rm -rf /tmp/aw_out /tmp/aw_romfs
+          mkdir -p /tmp/aw_out /tmp/aw_romfs
+          python3 "$F" project/app/src/main /tmp/aw_out /tmp/aw_romfs > /tmp/aw.log 2>&1
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::generate_artwork.py 预跑失败 rc=$RC"
+            tail -n 12 /tmp/aw.log | while IFS= read -r l; do echo "::error::${l:0:700}"; done
+            exit 1
+          fi
+          echo "--- preflight 产物 ---"
+          ls -l /tmp/aw_out | head -6
+          echo "artwork preflight OK"
+
       - name: Cache FetchContent tarballs
         uses: actions/cache@v4
         with:
