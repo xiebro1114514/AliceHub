@@ -130,16 +130,86 @@ jobs:
           path: build-linux/_deps/*-subbuild/*-populate-prefix/src/*.tar.*
           key: linux-arm64-fetchcontent-v1-${{ hashFiles('cmake/linux/CMakeLists.txt', 'cmake/system3/CMakeLists.txt', 'xsystem4/CMakeLists.txt') }}
 
+      - name: Check build prerequisites
+        run: |
+          set +e +o pipefail
+          echo "pwd=$(pwd)"
+          echo "workspace=${GITHUB_WORKSPACE:-<unset>}"
+          echo "HOME=${HOME:-<unset>}"
+          echo "cmake=$(command -v cmake) $(cmake --version 2>&1 | head -1)"
+          echo "ninja=$(command -v ninja) $(ninja --version 2>&1)"
+          echo "gcc=$(gcc --version 2>&1 | head -1)"
+          echo "pkg-config=$(pkg-config --version 2>&1)"
+          echo "--- git ---"
+          git rev-parse --short=7 HEAD 2>&1 || true
+          echo "--- 顶层目录 ---"
+          ls -1 2>&1 | head -20 || true
+          S=""
+          for pc in glesv2 egl libffi sndfile freetype2 libturbojpeg libwebp zlib libpng libjpeg libarchive libdrm gbm; do
+            if pkg-config --exists "$pc" 2>/dev/null; then
+              S="$S $pc=$(pkg-config --modversion "$pc" 2>/dev/null)"
+            else
+              S="$S $pc=MISSING"
+            fi
+          done
+          echo "::warning::pkgconfig:$S"
+
       - name: Configure and build
         run: |
-          set -euo pipefail
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}" || true
-          APP_VER="$(git rev-parse --short=7 HEAD)"
-          echo "APP_VER=${APP_VER}"
-          cmake -G Ninja -S cmake/linux -B build-linux \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DALICEHUB_APP_VERSION="${APP_VER}"
-          cmake --build build-linux --parallel "$(nproc)"
+          # 需要自己判断返回码, 因此关掉 -e; 任何失败路径都保证输出 annotation
+          set +e
+          set -uo pipefail
+          LOG=/tmp/build.log
+          : > "$LOG"
+
+          emit() {
+            grep -nE 'CMake Error|CMake Warning at|error:|fatal error|Error [0-9]+|FAILED:|Could NOT find|No such file|undefined reference|not found|Unsupported|requires|command not found' "$LOG" 2>/dev/null \
+              | tail -n 6 > /tmp/emit.txt 2>/dev/null
+            if [ ! -s /tmp/emit.txt ]; then
+              tail -n 6 "$LOG" > /tmp/emit.txt 2>/dev/null
+            fi
+            while IFS= read -r l; do echo "::error::${l:0:800}"; done < /tmp/emit.txt
+            tail -n 2 "$LOG" 2>/dev/null | while IFS= read -r l; do echo "::error::TAIL ${l:0:800}"; done
+          }
+
+          run_build() {
+            # 不用 git 取版本号(容器里 ownership 经常让 git 直接失败), 改用环境变量
+            APP_VER="${GITHUB_SHA:-}"
+            APP_VER="${APP_VER:0:7}"
+            [ -n "$APP_VER" ] || APP_VER="dev"
+            echo "APP_VER=${APP_VER} pwd=$(pwd) workspace=${GITHUB_WORKSPACE:-<unset>}" | tee -a "$LOG"
+            ls -1 cmake/linux 2>&1 | head -5 | tee -a "$LOG"
+            cmake --version 2>&1 | head -1 | tee -a "$LOG"
+            ninja --version 2>&1 | tee -a "$LOG"
+
+            echo "===== CONFIGURE =====" | tee -a "$LOG"
+            cmake -G Ninja -S cmake/linux -B build-linux \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DALICEHUB_APP_VERSION="${APP_VER}" 2>&1 | tee -a "$LOG"
+            local rc=${PIPESTATUS[0]}
+            if [ "$rc" -ne 0 ]; then
+              echo "cmake configure 失败 rc=$rc" | tee -a "$LOG"
+              return "$rc"
+            fi
+
+            echo "===== BUILD =====" | tee -a "$LOG"
+            cmake --build build-linux --parallel "$(nproc)" 2>&1 | tee -a "$LOG"
+            rc=${PIPESTATUS[0]}
+            if [ "$rc" -ne 0 ]; then
+              echo "cmake build 失败 rc=$rc" | tee -a "$LOG"
+              return "$rc"
+            fi
+            return 0
+          }
+
+          run_build
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::构建步骤失败 rc=$RC"
+            emit
+            exit 1
+          fi
+          echo "build OK"
 
       - name: Report SDL2 video backends
         run: |
