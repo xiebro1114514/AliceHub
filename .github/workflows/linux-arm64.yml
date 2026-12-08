@@ -118,8 +118,18 @@ jobs:
           python3 -m pip install --no-cache-dir "cmake>=3.28,<4" ninja
           SCRIPTS="$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
           echo "$SCRIPTS" >> "$GITHUB_PATH"
-          "$SCRIPTS/cmake" --version
-          "$SCRIPTS/ninja" --version
+
+          # 关键: 记住 pip 装出来的绝对路径, 后面直接用它, 不再依赖 PATH 顺序
+          # (ubuntu:20.04 自带 cmake 3.16, 比项目要求的 3.18 还低)
+          CMAKE_BIN="$SCRIPTS/cmake"
+          NINJA_BIN="$SCRIPTS/ninja"
+          [ -x "$CMAKE_BIN" ] || CMAKE_BIN="$(command -v cmake)"
+          [ -x "$NINJA_BIN" ] || NINJA_BIN="$(command -v ninja)"
+          echo "ALICEHUB_CMAKE=$CMAKE_BIN" >> "$GITHUB_ENV"
+          echo "ALICEHUB_NINJA=$NINJA_BIN" >> "$GITHUB_ENV"
+          echo "::warning::pip cmake: $CMAKE_BIN => $("$CMAKE_BIN" --version | head -1) | ninja: $NINJA_BIN => $("$NINJA_BIN" --version)"
+          "$CMAKE_BIN" --version | head -1
+          "$NINJA_BIN" --version
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -136,12 +146,12 @@ jobs:
           echo "pwd=$(pwd)"
           echo "workspace=${GITHUB_WORKSPACE:-<unset>}"
           echo "HOME=${HOME:-<unset>}"
-          echo "cmake=$(command -v cmake) $(cmake --version 2>&1 | head -1)"
+          echo "ALICEHUB_CMAKE=${ALICEHUB_CMAKE:-<unset>}"
+          echo "PATH-cmake=$(command -v cmake) $(cmake --version 2>&1 | head -1)"
+          echo "PIP-cmake=$("${ALICEHUB_CMAKE:-cmake}" --version 2>&1 | head -1)"
           echo "ninja=$(command -v ninja) $(ninja --version 2>&1)"
           echo "gcc=$(gcc --version 2>&1 | head -1)"
           echo "pkg-config=$(pkg-config --version 2>&1)"
-          echo "--- git ---"
-          git rev-parse --short=7 HEAD 2>&1 || true
           echo "--- 顶层目录 ---"
           ls -1 2>&1 | head -20 || true
           S=""
@@ -152,7 +162,7 @@ jobs:
               S="$S $pc=MISSING"
             fi
           done
-          echo "::warning::pkgconfig:$S"
+          echo "::warning::cmake=${ALICEHUB_CMAKE:-PATH} => $("${ALICEHUB_CMAKE:-cmake}" --version 2>&1 | head -1) | pkgconfig:$S"
 
       - name: Configure and build
         run: |
@@ -163,28 +173,43 @@ jobs:
           : > "$LOG"
 
           emit() {
-            grep -nE 'CMake Error|CMake Warning at|error:|fatal error|Error [0-9]+|FAILED:|Could NOT find|No such file|undefined reference|not found|Unsupported|requires|command not found' "$LOG" 2>/dev/null \
-              | tail -n 6 > /tmp/emit.txt 2>/dev/null
+            # 从最后一个 "CMake Error" 开始输出到日志末尾(最多 10 行), 带出错误正文
+            awk '
+              /CMake Error/ { start = NR }
+              { line[NR] = $0 }
+              END {
+                from = (start ? start : NR - 9)
+                n = 0
+                for (i = from; i <= NR && n < 10; i++) {
+                  if (line[i] != "") { print line[i]; n++ }
+                }
+              }
+            ' "$LOG" > /tmp/emit.txt 2>/dev/null
             if [ ! -s /tmp/emit.txt ]; then
-              tail -n 6 "$LOG" > /tmp/emit.txt 2>/dev/null
+              tail -n 10 "$LOG" > /tmp/emit.txt 2>/dev/null
             fi
             while IFS= read -r l; do echo "::error::${l:0:800}"; done < /tmp/emit.txt
-            tail -n 2 "$LOG" 2>/dev/null | while IFS= read -r l; do echo "::error::TAIL ${l:0:800}"; done
+            echo "::error::TAIL $(tail -n 1 "$LOG" 2>/dev/null | cut -c1-800)"
           }
 
           run_build() {
+            local CMAKE_BIN="${ALICEHUB_CMAKE:-cmake}"
+            local NINJA_BIN="${ALICEHUB_NINJA:-ninja}"
             # 不用 git 取版本号(容器里 ownership 经常让 git 直接失败), 改用环境变量
             APP_VER="${GITHUB_SHA:-}"
             APP_VER="${APP_VER:0:7}"
             [ -n "$APP_VER" ] || APP_VER="dev"
-            echo "APP_VER=${APP_VER} pwd=$(pwd) workspace=${GITHUB_WORKSPACE:-<unset>}" | tee -a "$LOG"
+            echo "APP_VER=${APP_VER} pwd=$(pwd)" | tee -a "$LOG"
+            echo "CMAKE_BIN=${CMAKE_BIN}" | tee -a "$LOG"
+            "$CMAKE_BIN" --version 2>&1 | head -1 | tee -a "$LOG"
+            "$NINJA_BIN" --version 2>&1 | tee -a "$LOG"
             ls -1 cmake/linux 2>&1 | head -5 | tee -a "$LOG"
-            cmake --version 2>&1 | head -1 | tee -a "$LOG"
-            ninja --version 2>&1 | tee -a "$LOG"
 
             echo "===== CONFIGURE =====" | tee -a "$LOG"
-            cmake -G Ninja -S cmake/linux -B build-linux \
+            "$CMAKE_BIN" -G Ninja -S cmake/linux -B build-linux \
+              -DCMAKE_MAKE_PROGRAM="${NINJA_BIN}" \
               -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
               -DALICEHUB_APP_VERSION="${APP_VER}" 2>&1 | tee -a "$LOG"
             local rc=${PIPESTATUS[0]}
             if [ "$rc" -ne 0 ]; then
@@ -193,7 +218,7 @@ jobs:
             fi
 
             echo "===== BUILD =====" | tee -a "$LOG"
-            cmake --build build-linux --parallel "$(nproc)" 2>&1 | tee -a "$LOG"
+            "$CMAKE_BIN" --build build-linux --parallel "$(nproc)" 2>&1 | tee -a "$LOG"
             rc=${PIPESTATUS[0]}
             if [ "$rc" -ne 0 ]; then
               echo "cmake build 失败 rc=$rc" | tee -a "$LOG"
