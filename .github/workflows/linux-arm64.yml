@@ -221,6 +221,7 @@ jobs:
 
           V=xsystem4/src/video.c
           P=xsystem4/src/parts/input.c
+          X=xsystem4/include/input.h
           grep -n 'config.view_width, config.view_height, window_flags' "$V"
           sed -i 's/config\.view_width, config\.view_height, window_flags);/1024, 576, window_flags);/' "$V"
           grep -q '1024, 576, window_flags);' "$V" || { echo "::error::xsystem4 窗口补丁未生效"; exit 1; }
@@ -327,9 +328,9 @@ jobs:
           grep -q 'pad_attached' "$H" || { echo "::error::Hub 键盘去重补丁未生效"; exit 1; }
 
           # 让 Linux 构建也能画虚拟光标(draw_switch_cursor 原本只在 __SWITCH__ 下编译)
-          python3 - "$V" "$I" "$P" <<'PYCUR'
+          python3 - "$V" "$I" "$P" "$X" <<'PYCUR'
           import sys
-          vid, inp, pin = sys.argv[1], sys.argv[2], sys.argv[3]
+          vid, inp, pin, ihd = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
           def rd(p): return open(p, encoding="utf-8", errors="surrogateescape").read()
           def wr(p, s): open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
 
@@ -339,6 +340,12 @@ jobs:
                               "#if defined(__SWITCH__) || defined(ALICEHUB_CONTROLS)\nstatic void draw_switch_cursor_span", 1)
               sv = sv.replace("#ifdef __SWITCH__\n\t\tdraw_switch_cursor();\n#endif",
                               "#if defined(__SWITCH__) || defined(ALICEHUB_CONTROLS)\n\t\tdraw_switch_cursor();\n#endif", 1)
+              # 同一个 #ifdef 块里还有 Switch 专属函数(依赖 switch_swap_gen 等变量),
+              # 必须继续留在 __SWITCH__ 下, 否则 Linux 编译会报未声明。
+              sv = sv.replace("void gfx_switch_present_cursor(void)",
+                              "#ifdef __SWITCH__\nvoid gfx_switch_present_cursor(void)", 1)
+              sv = sv.replace("\treturn switch_last_scene_swap_tick;\n}\n#endif",
+                              "\treturn switch_last_scene_swap_tick;\n}\n#endif\n#endif", 1)
               wr(vid, sv)
               print("video.c cursor guarded for linux")
 
@@ -348,6 +355,14 @@ jobs:
                               "#if defined(__SWITCH__) || defined(ALICEHUB_CONTROLS)\nstatic bool prev_switch_cursor_visible", 1)
               wr(inp, si)
               print("input.c cursor getter guarded for linux")
+
+          # 头文件里的声明也要放开, 否则 video.c 调用时是隐式声明
+          sh = rd(ihd)
+          if "#ifdef __SWITCH__\nbool input_get_switch_cursor" in sh:
+              sh = sh.replace("#ifdef __SWITCH__\nbool input_get_switch_cursor",
+                              "#if defined(__SWITCH__) || defined(ALICEHUB_CONTROLS)\nbool input_get_switch_cursor", 1)
+              wr(ihd, sh)
+              print("input.h declaration guarded for linux")
 
           sp = rd(pin)
           if "ALICEHUB_CLICK_LOG" not in sp:
