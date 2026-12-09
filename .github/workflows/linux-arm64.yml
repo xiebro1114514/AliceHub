@@ -221,8 +221,38 @@ jobs:
 
           V=xsystem4/src/video.c
           grep -n 'config.view_width, config.view_height, window_flags' "$V"
-          sed -i 's/config\.view_width, config\.view_height, window_flags);/1024, 768, window_flags);/' "$V"
-          grep -q '1024, 768, window_flags);' "$V" || { echo "::error::xsystem4 窗口补丁未生效"; exit 1; }
+          sed -i 's/config\.view_width, config\.view_height, window_flags);/1024, 576, window_flags);/' "$V"
+          grep -q '1024, 576, window_flags);' "$V" || { echo "::error::xsystem4 窗口补丁未生效"; exit 1; }
+
+          # 强制显示系统鼠标光标: 游戏脚本会调用 HideMouseCursor 隐藏它,
+          # 而引擎的虚拟光标只在自身处理手柄时才画 -> 用 gptokeyb 时会两边都没有光标
+          C=xsystem4/src/input.c
+          sed -i 's/return SDL_ShowCursor(show ? SDL_ENABLE : SDL_DISABLE) >= 0;/(void)show; return SDL_ShowCursor(SDL_ENABLE) >= 0;/' "$C"
+          grep -q 'SDL_ShowCursor(SDL_ENABLE) >= 0;' "$C" || { echo "::error::光标补丁未生效"; exit 1; }
+
+          # 启动时打印真实窗口/绘制区/逻辑区/视口尺寸, 写进 run.log 便于定位缩放问题
+          python3 - "$V" <<'PYPATCH'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8", errors="surrogateescape").read()
+          anchor = "\tgfx_refresh_viewport_if_needed();\n"
+          add = ("\tgfx_refresh_viewport_if_needed();\n"
+                 "\t{ static int _disp_logged = 0; if (_disp_logged < 3 && getenv(\"ALICEHUB_DISP_LOG\")) {\n"
+                 "\t\tint _w=0,_h=0,_dw=0,_dh=0; SDL_GetWindowSize(sdl.window,&_w,&_h);\n"
+                 "\t\tSDL_GL_GetDrawableSize(sdl.window,&_dw,&_dh);\n"
+                 "\t\tNOTICE(\"DISP window=%dx%d drawable=%dx%d logical=%dx%d viewport=(%d,%d %dx%d)\",\n"
+                 "\t\t\t_w,_h,_dw,_dh,sdl.w,sdl.h,sdl.viewport.x,sdl.viewport.y,sdl.viewport.w,sdl.viewport.h);\n"
+                 "\t\t_disp_logged++; } }\n")
+          if "ALICEHUB_DISP_LOG" in s:
+              print("disp log already present")
+          elif anchor not in s:
+              print("ANCHOR MISSING"); sys.exit(1)
+          else:
+              s = s.replace(anchor, add, 1)
+              open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+              print("disp log inserted")
+          PYPATCH
+          grep -q 'ALICEHUB_DISP_LOG' "$V" || { echo "::error::DISP 日志补丁未生效"; exit 1; }
           sed -n '1560,1570p' "$V"
 
       - name: Cache FetchContent tarballs
