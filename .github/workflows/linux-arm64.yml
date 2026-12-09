@@ -256,7 +256,7 @@ jobs:
 
           # mali-fbdev 驱动的 SDL_GL_GetDrawableSize 返回的值不可靠(导致视口算成 1:1 -> 右侧裁切),
           # 改成用窗口尺寸算视口。这两处正是 letterbox 的唯一计算点。
-          sed -i 's/SDL_GL_GetDrawableSize(sdl\.window, &display_w, &display_h);/SDL_GetWindowSize(sdl.window, &display_w, &display_h);/g' "$V"
+          sed -i 's/SDL_GL_GetDrawableSize(sdl\.window, &display_w, &display_h);/SDL_GetWindowSize(sdl.window, \&display_w, \&display_h);/g' "$V"
           [ "$(grep -c 'SDL_GL_GetDrawableSize(sdl.window, &display_w, &display_h);' "$V")" = "0" ] || { echo "::error::视口尺寸补丁未生效"; exit 1; }
 
           # 点击交给 gptokeyb(真实鼠标事件), 关掉引擎自带的 A/B 鼠标按键映射, 避免一次按键触发两次
