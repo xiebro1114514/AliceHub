@@ -470,7 +470,9 @@ jobs:
           open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
           print("pad mask log + swapped mapping + default bindings cleared")
           PYCLICK
-          grep -q 'face->LBUTTON' "$I" || { echo "::error::手柄鼠标映射补丁未生效"; exit 1; }
+          grep -qF '物理 A' "$I" || { echo "::error::手柄交换映射补丁未生效"; exit 1; }
+          grep -qF '物理 B' "$I" || { echo "::error::手柄交换映射补丁未生效(B)"; exit 1; }
+          [ "$(grep -c 'INPUT_ACTION_NONE, 0, 0, false };' "$I")" -ge 4 ] || { echo "::error::默认 A/B/X/Y 绑定未清空"; exit 1; }
           grep -q '_prev_pad_mask' "$I" || { echo "::error::全槽位日志补丁未生效"; exit 1; }
 
       - name: Cache FetchContent tarballs
