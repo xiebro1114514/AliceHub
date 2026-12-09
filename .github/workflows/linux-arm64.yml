@@ -493,6 +493,53 @@ jobs:
           grep -qF '继续游戏' "$R" || { echo "::error::菜单中文化未生效"; exit 1; }
           grep -qF 'HanaMinA.ttf' "$M" || { echo "::error::菜单字体未切换"; exit 1; }
 
+          # 菜单渲染原本按"单字节"逐字符绘制(只支持 ASCII), 中文 UTF-8 会变乱码。
+          # 这里给 text() 加 UTF-8 解码, 并把字形缓存的键从 unsigned char 扩成 unsigned。
+          python3 - "$R" <<'PYUTF8'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8", errors="surrogateescape").read()
+          if "ALICEHUB_UTF8_MENU" in s:
+              print("already present")
+          else:
+              a1 = "typedef struct {\n    unsigned char ch;\n    int size;"
+              n1 = "typedef struct {\n    unsigned ch; /* ALICEHUB_UTF8_MENU: 存 Unicode 码点 */\n    int size;"
+              a2 = "static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, unsigned char ch, int size)"
+              n2 = "static const MenuCachedGlyph *menu_glyph_cached(FT_Face face, unsigned ch, int size)"
+              a3 = ("    for (; *str && x < limit; ++str) {\n"
+                    "        unsigned char ch = (unsigned char)*str;\n"
+                    "        const MenuCachedGlyph *cached = menu_glyph_cached(face, ch, size);\n")
+              n3 = ("    for (; *str && x < limit; ) {\n"
+                    "        unsigned ch = 0;\n"
+                    "        const unsigned char *u = (const unsigned char *)str;\n"
+                    "        if (u[0] < 0x80) {\n"
+                    "            ch = u[0];\n"
+                    "            str += 1;\n"
+                    "        } else if ((u[0] & 0xE0) == 0xC0 && u[1]) {\n"
+                    "            ch = ((unsigned)(u[0] & 0x1F) << 6) | (unsigned)(u[1] & 0x3F);\n"
+                    "            str += 2;\n"
+                    "        } else if ((u[0] & 0xF0) == 0xE0 && u[1] && u[2]) {\n"
+                    "            ch = ((unsigned)(u[0] & 0x0F) << 12) | ((unsigned)(u[1] & 0x3F) << 6) |\n"
+                    "                 (unsigned)(u[2] & 0x3F);\n"
+                    "            str += 3;\n"
+                    "        } else if ((u[0] & 0xF8) == 0xF0 && u[1] && u[2] && u[3]) {\n"
+                    "            ch = ((unsigned)(u[0] & 0x07) << 18) | ((unsigned)(u[1] & 0x3F) << 12) |\n"
+                    "                 ((unsigned)(u[2] & 0x3F) << 6) | (unsigned)(u[3] & 0x3F);\n"
+                    "            str += 4;\n"
+                    "        } else {\n"
+                    "            str += 1;\n"
+                    "            continue;\n"
+                    "        }\n"
+                    "        const MenuCachedGlyph *cached = menu_glyph_cached(face, ch, size);\n")
+              for a in (a1, a2, a3):
+                  if a not in s:
+                      print("ANCHOR MISSING:", a[:50]); sys.exit(1)
+              s = s.replace(a1, n1, 1).replace(a2, n2, 1).replace(a3, n3, 1)
+              open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+              print("menu text renderer now decodes UTF-8")
+          PYUTF8
+          grep -qF 'ALICEHUB_UTF8_MENU' "$R" || { echo "::error::菜单 UTF-8 补丁未生效"; exit 1; }
+
           # 让 Linux 构建也能画虚拟光标(draw_switch_cursor 原本只在 __SWITCH__ 下编译)
           python3 - "$V" "$I" "$P" "$X" <<'PYCUR'
           import sys
