@@ -330,6 +330,8 @@ jobs:
           # 运行时菜单加一项 "Quit game": 直接结束引擎进程, 回到 Hub.
           # (游戏自带的"结束游戏"在某些情况下不生效, 这是可靠的退出通道)
           R=cmake/switch/hub/runtime_menu.c
+          M=cmake/switch/hub/runtime_menu_system4.c
+          N=cmake/switch/hub/runtime_menu_system35.c
           python3 - "$R" <<'PYQUIT'
           import sys
           p = sys.argv[1]
@@ -422,6 +424,74 @@ jobs:
               print("runtime menu A/B swapped")
           PYMENUSWAP
           grep -qF 'RUNTIME_MENU_AB_SWAPPED' "$R" || { echo "::error::暂停菜单按键交换补丁未生效"; exit 1; }
+
+          # 菜单中文化: 字符串是硬编码的, 必须重编译; 同时把菜单字体换成 HanaMinA(全 CJK)
+          python3 - "$R" "$M" "$N" <<'PYCN'
+          import sys
+          rm, m4, m35 = sys.argv[1], sys.argv[2], sys.argv[3]
+          def rd(p): return open(p, encoding="utf-8", errors="surrogateescape").read()
+          def wr(p, s): open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+
+          generic = [
+              ("Resume game", "继续游戏"),
+              ("Save screenshot to SD", "保存截图到SD卡"),
+              ("Save screenshot", "保存截图"),
+              ("Quit game", "退出游戏"),
+              ("Live modifiers", "实时修改"),
+              ("Game menu", "游戏菜单"),
+              ("Cancelled.", "已取消"),
+              ("Couldn't save screenshot.", "截图保存失败"),
+              ("Couldn't save screenshot to SD.", "截图保存失败"),
+              ("ALICEHUB  /  ", "ALICEHUB  /  "),
+          ]
+          s = rd(rm)
+          for a, b in generic:
+              s = s.replace(a, b)
+          s = s.replace('"ALICEHUB  /  " ALICEHUB_ENGINE', '"ALICEHUB  /  " ALICEHUB_ENGINE')
+          if "ALICEHUB_CN_MENU" not in s:
+              s = s.rstrip("\n") + "\n/* ALICEHUB_CN_MENU */\n"
+          wr(rm, s)
+
+          s4 = rd(m4)
+          s4 = s4.replace('"fonts/VL-Gothic-Regular.ttf"', '"fonts/HanaMinA.ttf"')
+          pairs = [
+              ("Ctrl skip", "Ctrl 跳过"),
+              ("Text scale (Parts UI)", "文字缩放 (Parts)"),
+              ("Scrollbar scale (Parts UI)", "滚动条缩放 (Parts)"),
+              ("Restart game", "重启游戏"),
+              ("Reset", "重置"),
+              ("Lock party HP", "锁定队伍HP"),
+              ("Lock party MP", "锁定队伍MP"),
+              ("Lock party VP", "锁定队伍VP"),
+              ("One-hit defeats", "一击必杀"),
+              ("Infinite money", "无限金钱"),
+              ("Infinite TP", "无限TP"),
+              ("Best worker condition", "员工最佳状态"),
+              ("Freeze work timer", "冻结工作计时"),
+              ("Allies Full HP/MP/VP", "全员HP/MP/VP全满"),
+              ("Boost Allies in Battle", "战斗中强化我方"),
+              ("1-HP Enemies in Battle", "战斗中敌人1HP"),
+              ("Add Money +1,000,000", "金钱 +100万"),
+              ("Queued: resume game to heal allies.", "已排队: 返回游戏后治疗全员"),
+              ("Queued: resume game to boost allies.", "已排队: 返回游戏后强化我方"),
+              ("Queued: resume game to set enemies to 1 HP.", "已排队: 返回游戏后敌人HP变1"),
+              ("Queued: resume game to add money.", "已排队: 返回游戏后加钱"),
+              ("Applied for this session; couldn't save settings.", "本次生效, 设置未能保存"),
+              ("Applied for this session; couldn't save to SD.", "本次生效, 未能保存到卡"),
+          ]
+          for a, b in pairs:
+              s4 = s4.replace(a, b)
+          if "ALICEHUB_CN_MENU" not in s4:
+              s4 = s4.rstrip("\n") + "\n/* ALICEHUB_CN_MENU */\n"
+          wr(m4, s4)
+
+          s35 = rd(m35)
+          s35 = s35.replace('"fonts/VL-Gothic-Regular.ttf"', '"fonts/HanaMinA.ttf"')
+          wr(m35, s35)
+          print("menu localized to Chinese, font -> HanaMinA")
+          PYCN
+          grep -qF '继续游戏' "$R" || { echo "::error::菜单中文化未生效"; exit 1; }
+          grep -qF 'HanaMinA.ttf' "$M" || { echo "::error::菜单字体未切换"; exit 1; }
 
           # 让 Linux 构建也能画虚拟光标(draw_switch_cursor 原本只在 __SWITCH__ 下编译)
           python3 - "$V" "$I" "$P" "$X" <<'PYCUR'
