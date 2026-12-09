@@ -259,12 +259,6 @@ jobs:
           sed -i 's/SDL_GL_GetDrawableSize(sdl\.window, &display_w, &display_h);/SDL_GetWindowSize(sdl.window, \&display_w, \&display_h);/g' "$V"
           [ "$(grep -c 'SDL_GL_GetDrawableSize(sdl.window, &display_w, &display_h);' "$V")" = "0" ] || { echo "::error::视口尺寸补丁未生效"; exit 1; }
 
-          # 点击交给 gptokeyb(真实鼠标事件), 关掉引擎自带的 A/B 鼠标按键映射, 避免一次按键触发两次
-          sed -i 's/gp_cfg\.phys_bindings\[PAD_SLOT_A\] = (struct input_action_spec){ INPUT_ACTION_MOUSE_BTN, VK_LBUTTON, 0, false };/gp_cfg.phys_bindings[PAD_SLOT_A] = (struct input_action_spec){ INPUT_ACTION_NONE, 0, 0, false };/' "$C"
-          sed -i 's/gp_cfg\.phys_bindings\[PAD_SLOT_B\] = (struct input_action_spec){ INPUT_ACTION_MOUSE_BTN, VK_RBUTTON, 0, false };/gp_cfg.phys_bindings[PAD_SLOT_B] = (struct input_action_spec){ INPUT_ACTION_NONE, 0, 0, false };/' "$C"
-          grep -q 'PAD_SLOT_A\] = (struct input_action_spec){ INPUT_ACTION_NONE' "$C" || { echo "::error::A 键去重补丁未生效"; exit 1; }
-          grep -q 'PAD_SLOT_B\] = (struct input_action_spec){ INPUT_ACTION_NONE' "$C" || { echo "::error::B 键去重补丁未生效"; exit 1; }
-
           # 关键: mali-fbdev 驱动不采纳请求的窗口尺寸(实测窗口被设成 1280x720),
           # 所以视口尺寸改成可由环境变量 ALICEHUB_DISPLAY=宽x高 强制指定,
           # 这样一次编译后就能在卡上试不同值, 不用反复跑 CI。
@@ -303,6 +297,33 @@ jobs:
           PYDISP
           grep -q 'ALICEHUB_DISPLAY' "$V" || { echo "::error::显示尺寸覆盖补丁未生效"; exit 1; }
           sed -n '1560,1570p' "$V"
+
+          # Hub 会同时处理手柄和键盘, 而这块屏的手柄固件还会发原生键盘事件,
+          # 导致方向键一次跳两格。有手柄时忽略键盘导航(功能键 F11/Ctrl+Q 仍保留)。
+          H=cmake/switch/hub/app.c
+          python3 - "$H" <<'PYHUB'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8", errors="surrogateescape").read()
+          old = "                } else if (!ctrl && !alt) {\n                    switch (sym) {\n"
+          new = ("                } else if (!ctrl && !alt) {\n"
+                 "                    bool pad_attached = false;\n"
+                 "                    for (int i = 0; i < MAX_CONTROLLERS; i++)\n"
+                 "                        if (app.controllers[i] && SDL_GameControllerGetAttached(app.controllers[i]))\n"
+                 "                            pad_attached = true;\n"
+                 "                    if (pad_attached)\n"
+                 "                        break;  /* 手柄已连接: 键盘不重复触发导航 */\n"
+                 "                    switch (sym) {\n")
+          if "pad_attached" in s:
+              print("already present")
+          elif old not in s:
+              print("HUB ANCHOR MISSING"); sys.exit(1)
+          else:
+              s = s.replace(old, new, 1)
+              open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+              print("hub keyboard guard inserted")
+          PYHUB
+          grep -q 'pad_attached' "$H" || { echo "::error::Hub 键盘去重补丁未生效"; exit 1; }
 
       - name: Cache FetchContent tarballs
         uses: actions/cache@v4
