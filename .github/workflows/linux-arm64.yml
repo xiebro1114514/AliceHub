@@ -327,6 +327,40 @@ jobs:
           PYHUB
           grep -q 'pad_attached' "$H" || { echo "::error::Hub 键盘去重补丁未生效"; exit 1; }
 
+          # 运行时菜单加一项 "Quit game": 直接结束引擎进程, 回到 Hub.
+          # (游戏自带的"结束游戏"在某些情况下不生效, 这是可靠的退出通道)
+          R=cmake/switch/hub/runtime_menu.c
+          python3 - "$R" <<'PYQUIT'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8", errors="surrogateescape").read()
+          if "MENU_QUIT" in s:
+              print("already present")
+          else:
+              a1 = "enum { MENU_RESUME = -1, MENU_CAPTURE = -2, MENU_MODIFIERS = -3 };"
+              n1 = "enum { MENU_RESUME = -1, MENU_CAPTURE = -2, MENU_MODIFIERS = -3, MENU_QUIT = -4 };"
+              a2 = ('#ifdef ALICEHUB_LINUX\n'
+                    '    rows[n++] = (SwitchMenuRow){.label = "Save screenshot", .action = MENU_CAPTURE};\n'
+                    '#else')
+              n2 = ('#ifdef ALICEHUB_LINUX\n'
+                    '    rows[n++] = (SwitchMenuRow){.label = "Save screenshot", .action = MENU_CAPTURE};\n'
+                    '    rows[n++] = (SwitchMenuRow){.label = "Quit game", .action = MENU_QUIT};\n'
+                    '#else')
+              a3 = "                } else if (action == MENU_CAPTURE) {"
+              n3 = ("                } else if (action == MENU_QUIT) {\n"
+                    "#ifdef ALICEHUB_LINUX\n"
+                    "                    exit(0);\n"
+                    "#endif\n"
+                    "                } else if (action == MENU_CAPTURE) {")
+              for a in (a1, a2, a3):
+                  if a not in s:
+                      print("ANCHOR MISSING:", a[:40]); sys.exit(1)
+              s = s.replace(a1, n1, 1).replace(a2, n2, 1).replace(a3, n3, 1)
+              open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+              print("Quit game row added")
+          PYQUIT
+          grep -qF 'Quit game' "$R" || { echo "::error::退出菜单补丁未生效"; exit 1; }
+
           # 让 Linux 构建也能画虚拟光标(draw_switch_cursor 原本只在 __SWITCH__ 下编译)
           python3 - "$V" "$I" "$P" "$X" <<'PYCUR'
           import sys
