@@ -220,6 +220,7 @@ jobs:
           grep -q 'gp_cfg\.phys_enabled = true;' "$I" || { echo "::error::phys_enabled 补丁未生效"; exit 1; }
 
           V=xsystem4/src/video.c
+          P=xsystem4/src/parts/input.c
           grep -n 'config.view_width, config.view_height, window_flags' "$V"
           sed -i 's/config\.view_width, config\.view_height, window_flags);/1024, 576, window_flags);/' "$V"
           grep -q '1024, 576, window_flags);' "$V" || { echo "::error::xsystem4 窗口补丁未生效"; exit 1; }
@@ -324,6 +325,57 @@ jobs:
               print("hub keyboard guard inserted")
           PYHUB
           grep -q 'pad_attached' "$H" || { echo "::error::Hub 键盘去重补丁未生效"; exit 1; }
+
+          # 让 Linux 构建也能画虚拟光标(draw_switch_cursor 原本只在 __SWITCH__ 下编译)
+          python3 - "$V" "$I" "$P" <<'PYCUR'
+          import sys
+          vid, inp, pin = sys.argv[1], sys.argv[2], sys.argv[3]
+          def rd(p): return open(p, encoding="utf-8", errors="surrogateescape").read()
+          def wr(p, s): open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+
+          sv = rd(vid)
+          if "draw_switch_cursor_span" in sv:
+              sv = sv.replace("#ifdef __SWITCH__\nstatic void draw_switch_cursor_span",
+                              "#if defined(__SWITCH__) || defined(ALICEHUB_CONTROLS)\nstatic void draw_switch_cursor_span", 1)
+              sv = sv.replace("#ifdef __SWITCH__\n\t\tdraw_switch_cursor();\n#endif",
+                              "#if defined(__SWITCH__) || defined(ALICEHUB_CONTROLS)\n\t\tdraw_switch_cursor();\n#endif", 1)
+              wr(vid, sv)
+              print("video.c cursor guarded for linux")
+
+          si = rd(inp)
+          if "prev_switch_cursor_visible" in si:
+              si = si.replace("#ifdef __SWITCH__\nstatic bool prev_switch_cursor_visible",
+                              "#if defined(__SWITCH__) || defined(ALICEHUB_CONTROLS)\nstatic bool prev_switch_cursor_visible", 1)
+              wr(inp, si)
+              print("input.c cursor getter guarded for linux")
+
+          sp = rd(pin)
+          if "ALICEHUB_CLICK_LOG" not in sp:
+              if "#include <stdlib.h>" in sp:
+                  sp = sp.replace("#include <stdlib.h>", "#include <stdlib.h>\n#include <stdio.h>", 1)
+              old = "bool cur_clicking = key_is_down(VK_LBUTTON);"
+              new = ("bool cur_clicking = key_is_down(VK_LBUTTON);\n"
+                     "\t{ static int _prev = -1; int _cur = cur_clicking ? 1 : 0;\n"
+                     "\t  if (_cur != _prev) {\n"
+                     "\t\tif (getenv(\"ALICEHUB_CLICK_LOG\"))\n"
+                     "\t\t\tfprintf(stderr, \"[CLICK] state=%d pos=%d,%d\\n\", _cur, cur_pos.x, cur_pos.y);\n"
+                     "\t\t_prev = _cur; } }")
+              if old not in sp:
+                  print("PARTS CLICK ANCHOR MISSING"); sys.exit(1)
+              sp = sp.replace(old, new, 1)
+              fire = "\t\tparts_msg_push(parts, PARTS_MSG_MOUSE_CLICK,"
+              if fire in sp:
+                  sp = sp.replace(fire,
+                      "\t\tif (getenv(\"ALICEHUB_CLICK_LOG\"))\n"
+                      "\t\t\tfprintf(stderr, \"[CLICK] FIRED part=%d pos=%d,%d\\n\", parts->no, cur_pos.x, cur_pos.y);\n"
+                      "\t\tparts_msg_push(parts, PARTS_MSG_MOUSE_CLICK,", 1)
+              wr(pin, sp)
+              print("parts/input.c click logging added")
+          else:
+              print("click logging already present")
+          PYCUR
+          grep -q 'ALICEHUB_CLICK_LOG' "$P" || { echo "::error::点击日志补丁未生效"; exit 1; }
+          grep -q 'defined(ALICEHUB_CONTROLS)' "$V" || { echo "::error::光标编译补丁未生效"; exit 1; }
 
       - name: Cache FetchContent tarballs
         uses: actions/cache@v4
