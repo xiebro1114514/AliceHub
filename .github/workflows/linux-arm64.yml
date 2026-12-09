@@ -398,6 +398,31 @@ jobs:
           PYHUBSWAP
           grep -qF 'PAD_CONFIRM_SWAPPED' "$H" || { echo "::error::Hub 按键交换补丁未生效"; exit 1; }
 
+          # 游戏内运行时菜单(引擎自己读手柄)也要交换, 否则暂停菜单里 A/B 是反的
+          python3 - "$R" <<'PYMENUSWAP'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8", errors="surrogateescape").read()
+          if "RUNTIME_MENU_AB_SWAPPED" in s:
+              print("already present")
+          else:
+              a1 = ("        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A))\n"
+                    "            *keys_out |= ACCEPT;\n"
+                    "        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B))\n"
+                    "            *keys_out |= BACK;\n")
+              n1 = ("        /* AliceHub: 本机固件 A<->B 对调(物理 A 报成 SDL B) */\n"
+                    "        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B))\n"
+                    "            *keys_out |= ACCEPT; /* RUNTIME_MENU_AB_SWAPPED */\n"
+                    "        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A))\n"
+                    "            *keys_out |= BACK;\n")
+              if a1 not in s:
+                  print("ANCHOR MISSING"); sys.exit(1)
+              s = s.replace(a1, n1, 1)
+              open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+              print("runtime menu A/B swapped")
+          PYMENUSWAP
+          grep -qF 'RUNTIME_MENU_AB_SWAPPED' "$R" || { echo "::error::暂停菜单按键交换补丁未生效"; exit 1; }
+
           # 让 Linux 构建也能画虚拟光标(draw_switch_cursor 原本只在 __SWITCH__ 下编译)
           python3 - "$V" "$I" "$P" "$X" <<'PYCUR'
           import sys
