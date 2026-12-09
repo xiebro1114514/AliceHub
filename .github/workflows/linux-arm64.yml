@@ -398,35 +398,51 @@ jobs:
           import sys
           p = sys.argv[1]
           s = open(p, encoding="utf-8", errors="surrogateescape").read()
-          if "[PAD] LBUTTON" in s:
-              print("already present")
-          else:
-              if "#include <stdio.h>" not in s and "#include <stdlib.h>" in s:
-                  s = s.replace("#include <stdlib.h>", "#include <stdlib.h>\n#include <stdio.h>", 1)
-              a1 = ("\t\tif (!in_movie) {\n"
-                    "\t\t\tapply_directional_stick(cfg.phys_left_stick_mode, phys_lx, phys_ly, cfg.deadzone,")
-              n1 = ("\t\tif (!in_movie) {\n"
-                    "\t\t\t/* AliceHub: 手柄 A/B 直接映射鼠标左右键(与 Switch 版一致) */\n"
-                    "\t\t\tif (raw_phys[PAD_SLOT_A])\n"
-                    "\t\t\t\tpad_vk_down[VK_LBUTTON] = true;\n"
-                    "\t\t\tif (raw_phys[PAD_SLOT_B])\n"
-                    "\t\t\t\tpad_vk_down[VK_RBUTTON] = true;\n"
-                    "\t\t\tapply_directional_stick(cfg.phys_left_stick_mode, phys_lx, phys_ly, cfg.deadzone,")
-              a2 = "\t\tbool pad_mouse = is_mouse && (vpad_vk_down[code] || pad_vk_down[code]);\n"
-              n2 = (a2 + "\t\tif (code == VK_LBUTTON) {\n"
-                    "\t\t\tstatic int _prev_pad_mouse = -1;\n"
-                    "\t\t\tint _cur_pad = pad_mouse ? 1 : 0;\n"
-                    "\t\t\tif (_cur_pad != _prev_pad_mouse) {\n"
-                    "\t\t\t\tif (getenv(\"ALICEHUB_CLICK_LOG\"))\n"
-                    "\t\t\t\t\tfprintf(stderr, \"[PAD] LBUTTON pad=%d key=%d\\n\", _cur_pad, key_state[VK_LBUTTON] ? 1 : 0);\n"
-                    "\t\t\t\t_prev_pad_mouse = _cur_pad;\n"
-                    "\t\t\t}\n"
-                    "\t\t}\n")
-              if s.count(a1) != 1 or s.count(a2) != 1:
-                  print("ANCHOR MISSING", s.count(a1), s.count(a2)); sys.exit(1)
-              s = s.replace(a1, n1, 1).replace(a2, n2, 1)
-              open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
-              print("pad mapping + logging inserted")
+          if "#include <stdio.h>" not in s and "#include <stdlib.h>" in s:
+              s = s.replace("#include <stdlib.h>", "#include <stdlib.h>\n#include <stdio.h>", 1)
+
+          # 1) 全槽位日志: 一次就能看出物理键 -> SDL 槽位的真实映射
+          a1 = "\tif (!has_sdl_pad && android_pad.active) {"
+          n1 = ("\t{\n"
+                "\t\tstatic unsigned _prev_pad_mask = 0;\n"
+                "\t\tunsigned _pad_mask = 0;\n"
+                "\t\tfor (int _s = 0; _s < NR_PAD_SLOTS; _s++)\n"
+                "\t\t\tif (raw_phys[_s])\n"
+                "\t\t\t\t_pad_mask |= 1u << _s;\n"
+                "\t\tif (_pad_mask != _prev_pad_mask) {\n"
+                "\t\t\tif (getenv(\"ALICEHUB_CLICK_LOG\"))\n"
+                "\t\t\t\tfprintf(stderr, \"[PAD] mask=0x%x A=%d B=%d X=%d Y=%d LB=%d RB=%d LT=%d RT=%d BACK=%d START=%d\\n\",\n"
+                "\t\t\t\t\t_pad_mask, raw_phys[PAD_SLOT_A], raw_phys[PAD_SLOT_B], raw_phys[PAD_SLOT_X], raw_phys[PAD_SLOT_Y],\n"
+                "\t\t\t\t\traw_phys[PAD_SLOT_LB], raw_phys[PAD_SLOT_RB], raw_phys[PAD_SLOT_LT], raw_phys[PAD_SLOT_RT],\n"
+                "\t\t\t\t\traw_phys[PAD_SLOT_BACK], raw_phys[PAD_SLOT_START]);\n"
+                "\t\t\t_prev_pad_mask = _pad_mask;\n"
+                "\t\t}\n"
+                "\t}\n" + a1)
+
+          # 2) 面键(A/B/X/Y)任一 -> 鼠标左键; LT -> 右键 (固件映射可能和标称不一致)
+          a2 = ("\t\tif (!in_movie) {\n"
+                "\t\t\tapply_directional_stick(cfg.phys_left_stick_mode, phys_lx, phys_ly, cfg.deadzone,")
+          n2 = ("\t\tif (!in_movie) {\n"
+                "\t\t\t/* AliceHub: 面键任一 -> 鼠标左键, LT -> 右键(固件映射可能与标称不同) */\n"
+                "\t\t\tif (raw_phys[PAD_SLOT_A] || raw_phys[PAD_SLOT_B] ||\n"
+                "\t\t\t    raw_phys[PAD_SLOT_X] || raw_phys[PAD_SLOT_Y])\n"
+                "\t\t\t\tpad_vk_down[VK_LBUTTON] = true;\n"
+                "\t\t\tif (raw_phys[PAD_SLOT_LT])\n"
+                "\t\t\t\tpad_vk_down[VK_RBUTTON] = true;\n"
+                "\t\t\t{ static int _prev_face = 0; int _cur_face = pad_vk_down[VK_LBUTTON] ? 1 : 0;\n"
+                "\t\t\t  if (_cur_face != _prev_face) {\n"
+                "\t\t\t\tif (getenv(\"ALICEHUB_CLICK_LOG\"))\n"
+                "\t\t\t\t\tfprintf(stderr, \"[PAD] face->LBUTTON %d\\n\", _cur_face);\n"
+                "\t\t\t\t_prev_face = _cur_face; } }\n"
+                "\t\t\tapply_directional_stick(cfg.phys_left_stick_mode, phys_lx, phys_ly, cfg.deadzone,")
+
+          if a1 not in s:
+              print("ANCHOR1 MISSING"); sys.exit(1)
+          if a2 not in s:
+              print("ANCHOR2 MISSING"); sys.exit(1)
+          s = s.replace(a1, n1, 1).replace(a2, n2, 1)
+          open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+          print("pad mask log + face-button mapping inserted")
           PYCLICK
           grep -q '\[PAD\] LBUTTON' "$I" || { echo "::error::手柄鼠标映射补丁未生效"; exit 1; }
 
