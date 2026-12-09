@@ -199,6 +199,32 @@ jobs:
           sed -n '660,670p' "$P"
           grep -q '1024, 768, SDL_WINDOW_RESIZABLE' "$P" || { echo "::error::窗口尺寸补丁未生效"; exit 1; }
 
+          # 引擎侧同样问题: xsystem4 用游戏分辨率(如 1280x720)建窗口, mali 驱动就把
+          # framebuffer 设成 1280x720, 而面板只有 1024x768 -> 右边/底部被切。
+          # 引擎自己已有 letterbox 逻辑(gfx_update_screen_scale), 只要窗口是 1024x768
+          # 就会正确缩放成 1024x576 + 上下黑边, 所以这里把建窗口尺寸钉死为 1024x768。
+          # 手柄默认是关的(system4.c:158 `.joypad = false`), 而 ini 里的 UseJoypad
+          # 在这台机器上反复报 "not a boolean", 所以直接把默认值编成 true。
+          S=xsystem4/src/system4.c
+          grep -n '\.joypad = false,' "$S"
+          sed -i 's/\.joypad = false,/.joypad = true,/' "$S"
+          grep -q '\.joypad = true,' "$S" || { echo "::error::joypad 补丁未生效"; exit 1; }
+
+          # 引擎的物理手柄总开关默认是 false(input.c:1936), 只有 Android JNI 会打开,
+          # Linux 版永远关着 -> 手柄在游戏里完全无效。打开后默认映射正好是
+          #   左摇杆=鼠标 / A=鼠标左键 / B=鼠标右键 / X=空格 / Y=回车 / LT=Esc
+          # 对《多娜多娜》这类纯鼠标操作的游戏正是所需。
+          I=xsystem4/src/input.c
+          grep -n 'gp_cfg\.phys_enabled = false;' "$I"
+          sed -i 's/gp_cfg\.phys_enabled = false;/gp_cfg.phys_enabled = true;/' "$I"
+          grep -q 'gp_cfg\.phys_enabled = true;' "$I" || { echo "::error::phys_enabled 补丁未生效"; exit 1; }
+
+          V=xsystem4/src/video.c
+          grep -n 'config.view_width, config.view_height, window_flags' "$V"
+          sed -i 's/config\.view_width, config\.view_height, window_flags);/1024, 768, window_flags);/' "$V"
+          grep -q '1024, 768, window_flags);' "$V" || { echo "::error::xsystem4 窗口补丁未生效"; exit 1; }
+          sed -n '1560,1570p' "$V"
+
       - name: Cache FetchContent tarballs
         uses: actions/cache@v4
         with:
