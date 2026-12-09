@@ -264,6 +264,44 @@ jobs:
           sed -i 's/gp_cfg\.phys_bindings\[PAD_SLOT_B\] = (struct input_action_spec){ INPUT_ACTION_MOUSE_BTN, VK_RBUTTON, 0, false };/gp_cfg.phys_bindings[PAD_SLOT_B] = (struct input_action_spec){ INPUT_ACTION_NONE, 0, 0, false };/' "$C"
           grep -q 'PAD_SLOT_A\] = (struct input_action_spec){ INPUT_ACTION_NONE' "$C" || { echo "::error::A 键去重补丁未生效"; exit 1; }
           grep -q 'PAD_SLOT_B\] = (struct input_action_spec){ INPUT_ACTION_NONE' "$C" || { echo "::error::B 键去重补丁未生效"; exit 1; }
+
+          # 关键: mali-fbdev 驱动不采纳请求的窗口尺寸(实测窗口被设成 1280x720),
+          # 所以视口尺寸改成可由环境变量 ALICEHUB_DISPLAY=宽x高 强制指定,
+          # 这样一次编译后就能在卡上试不同值, 不用反复跑 CI。
+          python3 - "$V" <<'PYDISP'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8", errors="surrogateescape").read()
+          helper = (
+              "static void alicehub_display_override(int *w, int *h)\n"
+              "{\n"
+              "\tconst char *e = getenv(\"ALICEHUB_DISPLAY\");\n"
+              "\tint a = 0, b = 0;\n"
+              "\tif (!e) return;\n"
+              "\twhile (*e >= '0' && *e <= '9') { a = a * 10 + (*e - '0'); e++; }\n"
+              "\tif (a > 0 && (*e == 'x' || *e == 'X')) {\n"
+              "\t\te++;\n"
+              "\t\twhile (*e >= '0' && *e <= '9') { b = b * 10 + (*e - '0'); e++; }\n"
+              "\t}\n"
+              "\tif (a > 0 && b > 0) { *w = a; *h = b; }\n"
+              "}\n\n")
+          old = "\tSDL_GetWindowSize(sdl.window, &display_w, &display_h);\n"
+          call = old + "\talicehub_display_override(&display_w, &display_h);\n"
+          if "alicehub_display_override" in s:
+              print("already present")
+          else:
+              n = s.count(old)
+              if n < 2:
+                  print("ANCHOR MISSING", n); sys.exit(1)
+              s = s.replace(old, call)
+              marker = "void gfx_update_screen_scale(void)\n{\n"
+              if marker not in s:
+                  print("MARKER MISSING"); sys.exit(1)
+              s = s.replace(marker, helper + marker, 1)
+              open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+              print("display override inserted at", n, "sites")
+          PYDISP
+          grep -q 'ALICEHUB_DISPLAY' "$V" || { echo "::error::显示尺寸覆盖补丁未生效"; exit 1; }
           sed -n '1560,1570p' "$V"
 
       - name: Cache FetchContent tarballs
