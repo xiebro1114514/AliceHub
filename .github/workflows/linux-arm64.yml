@@ -346,8 +346,21 @@ jobs:
                               "#ifdef __SWITCH__\nvoid gfx_switch_present_cursor(void)", 1)
               sv = sv.replace("\treturn switch_last_scene_swap_tick;\n}\n#endif",
                               "\treturn switch_last_scene_swap_tick;\n}\n#endif\n#endif", 1)
+              cur = "\tint cy = sdl.viewport.y + (int)(norm_y * max(1, sdl.viewport.h - 1));\n"
+              cur_new = (cur +
+                  "\t{\n"
+                  "\t\tconst char *dy = getenv(\"ALICEHUB_CURSOR_DY\");\n"
+                  "\t\tint _v = 0, _neg = 0;\n"
+                  "\t\tif (dy) {\n"
+                  "\t\t\tif (*dy == '-') { _neg = 1; dy++; }\n"
+                  "\t\t\twhile (*dy >= '0' && *dy <= '9') { _v = _v * 10 + (*dy - '0'); dy++; }\n"
+                  "\t\t\tcy += _neg ? -_v : _v;\n"
+                  "\t\t}\n"
+                  "\t}\n")
+              if cur in sv:
+                  sv = sv.replace(cur, cur_new, 1)
               wr(vid, sv)
-              print("video.c cursor guarded for linux")
+              print("video.c cursor guarded for linux (+ DY offset)")
 
           si = rd(inp)
           if "prev_switch_cursor_visible" in si:
@@ -401,7 +414,7 @@ jobs:
           if "#include <stdio.h>" not in s and "#include <stdlib.h>" in s:
               s = s.replace("#include <stdlib.h>", "#include <stdlib.h>\n#include <stdio.h>", 1)
 
-          # 1) 全槽位日志: 一次就能看出物理键 -> SDL 槽位的真实映射
+          # 1) 全槽位日志(诊断用, 由 ALICEHUB_CLICK_LOG 控制)
           a1 = "\tif (!has_sdl_pad && android_pad.active) {"
           n1 = ("\t{\n"
                 "\t\tstatic unsigned _prev_pad_mask = 0;\n"
@@ -419,30 +432,43 @@ jobs:
                 "\t\t}\n"
                 "\t}\n" + a1)
 
-          # 2) 面键(A/B/X/Y)任一 -> 鼠标左键; LT -> 右键 (固件映射可能和标称不一致)
+          # 2) 关掉默认的 A/B/X/Y 绑定: 本机固件把 A<->B, X<->Y 对调, 默认映射会让
+          #    物理 A 变成鼠标右键, 所以统一交给下面的交换映射处理。
+          for line in [
+              ("gp_cfg.phys_bindings[PAD_SLOT_A] = (struct input_action_spec){ INPUT_ACTION_MOUSE_BTN, VK_LBUTTON, 0, false };",
+               "gp_cfg.phys_bindings[PAD_SLOT_A] = (struct input_action_spec){ INPUT_ACTION_NONE, 0, 0, false };"),
+              ("gp_cfg.phys_bindings[PAD_SLOT_B] = (struct input_action_spec){ INPUT_ACTION_MOUSE_BTN, VK_RBUTTON, 0, false };",
+               "gp_cfg.phys_bindings[PAD_SLOT_B] = (struct input_action_spec){ INPUT_ACTION_NONE, 0, 0, false };"),
+              ("gp_cfg.phys_bindings[PAD_SLOT_X] = (struct input_action_spec){ INPUT_ACTION_VK, VK_SPACE, 0, false };",
+               "gp_cfg.phys_bindings[PAD_SLOT_X] = (struct input_action_spec){ INPUT_ACTION_NONE, 0, 0, false };"),
+              ("gp_cfg.phys_bindings[PAD_SLOT_Y] = (struct input_action_spec){ INPUT_ACTION_VK, VK_RETURN, 0, false };",
+               "gp_cfg.phys_bindings[PAD_SLOT_Y] = (struct input_action_spec){ INPUT_ACTION_NONE, 0, 0, false };"),
+          ]:
+              if line[0] not in s:
+                  print("BINDING ANCHOR MISSING:", line[0][:40]); sys.exit(1)
+              s = s.replace(line[0], line[1], 1)
+
+          # 3) 按物理键修正的映射(实测: 物理A->槽B, 物理B->槽A, 物理X->槽Y, 物理Y->槽X)
           a2 = ("\t\tif (!in_movie) {\n"
                 "\t\t\tapply_directional_stick(cfg.phys_left_stick_mode, phys_lx, phys_ly, cfg.deadzone,")
           n2 = ("\t\tif (!in_movie) {\n"
-                "\t\t\t/* AliceHub: 面键任一 -> 鼠标左键, LT -> 右键(固件映射可能与标称不同) */\n"
-                "\t\t\tif (raw_phys[PAD_SLOT_A] || raw_phys[PAD_SLOT_B] ||\n"
-                "\t\t\t    raw_phys[PAD_SLOT_X] || raw_phys[PAD_SLOT_Y])\n"
+                "\t\t\t/* AliceHub: 本机固件 A<->B, X<->Y 对调, 按物理键修正 */\n"
+                "\t\t\tif (raw_phys[PAD_SLOT_B])   /* 物理 A */\n"
                 "\t\t\t\tpad_vk_down[VK_LBUTTON] = true;\n"
-                "\t\t\tif (raw_phys[PAD_SLOT_LT])\n"
+                "\t\t\tif (raw_phys[PAD_SLOT_A])   /* 物理 B */\n"
                 "\t\t\t\tpad_vk_down[VK_RBUTTON] = true;\n"
-                "\t\t\t{ static int _prev_face = 0; int _cur_face = pad_vk_down[VK_LBUTTON] ? 1 : 0;\n"
-                "\t\t\t  if (_cur_face != _prev_face) {\n"
-                "\t\t\t\tif (getenv(\"ALICEHUB_CLICK_LOG\"))\n"
-                "\t\t\t\t\tfprintf(stderr, \"[PAD] face->LBUTTON %d\\n\", _cur_face);\n"
-                "\t\t\t\t_prev_face = _cur_face; } }\n"
+                "\t\t\tif (raw_phys[PAD_SLOT_Y])   /* 物理 X */\n"
+                "\t\t\t\tpad_vk_down[VK_SPACE] = true;\n"
+                "\t\t\tif (raw_phys[PAD_SLOT_X])   /* 物理 Y */\n"
+                "\t\t\t\tpad_vk_down[VK_RETURN] = true;\n"
                 "\t\t\tapply_directional_stick(cfg.phys_left_stick_mode, phys_lx, phys_ly, cfg.deadzone,")
-
           if a1 not in s:
               print("ANCHOR1 MISSING"); sys.exit(1)
           if a2 not in s:
               print("ANCHOR2 MISSING"); sys.exit(1)
           s = s.replace(a1, n1, 1).replace(a2, n2, 1)
           open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
-          print("pad mask log + face-button mapping inserted")
+          print("pad mask log + swapped mapping + default bindings cleared")
           PYCLICK
           grep -q 'face->LBUTTON' "$I" || { echo "::error::手柄鼠标映射补丁未生效"; exit 1; }
           grep -q '_prev_pad_mask' "$I" || { echo "::error::全槽位日志补丁未生效"; exit 1; }
