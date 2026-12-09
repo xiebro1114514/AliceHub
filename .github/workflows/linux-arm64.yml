@@ -361,6 +361,43 @@ jobs:
           PYQUIT
           grep -qF 'Quit game' "$R" || { echo "::error::退出菜单补丁未生效"; exit 1; }
 
+          # Hub 界面按键交换: 本机固件把 A<->B, X<->Y 对调, Hub 直接读 SDL 槽位,
+          # 所以要在 Hub 里也做一次交换, 否则界面里 A/B 是反的。
+          python3 - "$H" <<'PYHUBSWAP'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8", errors="surrogateescape").read()
+          if "PAD_CONFIRM_SWAPPED" in s:
+              print("already present")
+          else:
+              a1 = ("        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A))\n"
+                    "            mask |= PAD_CONFIRM;\n")
+              n1 = ("        /* AliceHub: 本机固件 A<->B 对调(物理 A 报成 SDL B), 这里按物理键修正 */\n"
+                    "        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B))\n"
+                    "            mask |= PAD_CONFIRM; /* PAD_CONFIRM_SWAPPED */\n")
+              a2 = ("        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ||\n"
+                    "            SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START))\n"
+                    "            mask |= PAD_BACK;\n")
+              n2 = ("        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A) ||\n"
+                    "            SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START))\n"
+                    "            mask |= PAD_BACK;\n")
+              a3 = ("        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X))\n"
+                    "            mask |= PAD_ACTION;\n")
+              n3 = ("        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y))\n"
+                    "            mask |= PAD_ACTION;\n")
+              a4 = ("        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y))\n"
+                    "            mask |= PAD_SECONDARY;\n")
+              n4 = ("        if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X))\n"
+                    "            mask |= PAD_SECONDARY;\n")
+              for a in (a1, a2, a3, a4):
+                  if a not in s:
+                      print("ANCHOR MISSING:", a[:45]); sys.exit(1)
+              s = s.replace(a1, n1, 1).replace(a2, n2, 1).replace(a3, n3, 1).replace(a4, n4, 1)
+              open(p, "w", encoding="utf-8", errors="surrogateescape", newline="\n").write(s)
+              print("hub face-button swap applied")
+          PYHUBSWAP
+          grep -qF 'PAD_CONFIRM_SWAPPED' "$H" || { echo "::error::Hub 按键交换补丁未生效"; exit 1; }
+
           # 让 Linux 构建也能画虚拟光标(draw_switch_cursor 原本只在 __SWITCH__ 下编译)
           python3 - "$V" "$I" "$P" "$X" <<'PYCUR'
           import sys
